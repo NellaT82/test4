@@ -1,0 +1,760 @@
+<!doctype html>
+<html lang="da">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1, user-scalable=no"/>
+  <title>SKA-DAN – v7.7.1 (All-in-one, mørkeblå GEM – globalt fix)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = { theme: { extend: { colors:{ ink:'#0f172a', soft:'#f8fafc', brand:'#0284c7', ok:'#16a34a', warn:'#f59e0b', danger:'#ef4444' }, boxShadow:{ card:'0 12px 32px -12px rgb(2 6 23 / .18)'}}}} };
+  </script>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    html,body,#root{height:100%}
+    .tap{min-height:48px}
+    .tab {padding:.5rem 1rem;border-radius:0.75rem;border:1px solid rgb(203 213 225);}
+    .tab.active{background:#0f172a;color:#fff;border-color:#0f172a}
+    .hint{font-size:12px;color:#64748b}
+    .toast{position:fixed;right:1rem;bottom:1rem;background:#0f172a;color:#fff;padding:.75rem 1rem;border-radius:.75rem;box-shadow:0 10px 30px rgba(0,0,0,.2);z-index:50}
+    .chip{border:1px solid rgb(203 213 225); padding:.25rem .5rem; border-radius:999px; font-size:12px}
+
+    /* Global garanti for mørkeblå "Gem"-knapper */
+    .btn-save,[data-save]{
+      background:#0f172a !important;
+      color:#fff !important;
+      border-color:#0f172a !important;
+    }
+  
+    /* --- Mobile polish (v7.7.1) --- */
+    :root { --ink:#0f172a; }
+    * { -webkit-tap-highlight-color: transparent; }
+    button, .btn, .btn-save, [data-save] {
+      -webkit-appearance: none; appearance: none;
+      background-clip: padding-box;
+      border-radius: .75rem;
+    }
+    /* Force dark blue on save/primary buttons across mobile */
+    .btn-save, [data-save] {
+      background: var(--ink) !important;
+      color: #fff !important;
+      border-color: var(--ink) !important;
+    }
+    @media (max-width: 768px){
+      .tap{ min-height:56px; }
+      .card-pad-sm{ padding: .75rem !important; }
+      .grid > .tap, .grid input, .grid select, .grid textarea { font-size:16px; } /* iOS zoom fix */
+    }
+
+  </style>
+</head>
+<body class="bg-gradient-to-br from-sky-50 via-amber-50 to-pink-50 text-ink">
+  <div id="root" class="h-full">Indlæser…</div>
+
+  <script type="text/babel">
+    const {useState,useEffect,useMemo,useRef} = React;
+
+    // ---------- Helpers ----------
+    const parseDate = (s)=> s? new Date(s+'T00:00:00') : null;
+    const todayStr = ()=> new Date().toISOString().slice(0,10);
+    const daysInclusive = (start,end)=>{
+      const d1 = parseDate(start); const d2 = parseDate(end||todayStr());
+      if(!d1||!d2) return 0;
+      return Math.floor((d2 - d1)/(24*3600*1000)) + 1;
+    };
+    const fmtYm = (d)=> d.slice(0,7);
+    function download(filename, text) {
+      const el = document.createElement('a');
+      el.setAttribute('href', 'data:text/plain;charset=utf-8,' + encodeURIComponent(text));
+      el.setAttribute('download', filename);
+      el.style.display = 'none';
+      document.body.appendChild(el);
+      el.click();
+      document.body.removeChild(el);
+    }
+    function decodeTextRecord(rec){
+      try{
+        if(rec.recordType === 'text' && typeof rec.data === 'string') return rec.data;
+        const dv = rec.data instanceof DataView ? rec.data
+                 : (rec.payload instanceof DataView ? rec.payload
+                 : (rec.data?.buffer ? new DataView(rec.data.buffer)
+                 : (rec.payload?.buffer ? new DataView(rec.payload.buffer) : null)));
+        if(!dv) return '';
+        const status = dv.getUint8(0);
+        const langLen = status & 0x3F;
+        let out='';
+        for(let i=1+langLen;i<dv.byteLength;i++){ out += String.fromCharCode(dv.getUint8(i)); }
+        return out;
+      }catch(e){ return ''; }
+    }
+    function decodeUrlRecord(rec){
+      try{
+        if(rec.recordType==='url' && typeof rec.data === 'string') return rec.data;
+        const dv = rec.data instanceof DataView ? rec.data : (rec.payload instanceof DataView ? rec.payload : null);
+        if(!dv) return '';
+        const td = new TextDecoder();
+        return td.decode(dv);
+      }catch(e){ return ''; }
+    }
+
+    // ---------- DB ----------
+    const seedDb = ()=>({
+      cases:[
+        { id:'SAG-2025-001', customerId:'KIRK-AB1', title:'Kirkbi – Blok A', address:'Agerbæksvej 12, 7190 Billund', type:'Begge', archived:false,
+          pmName:'Signe Jensen', pmPhone:'+45 12 34 56 78', pmEmail:'signe@kirkbi.dk',
+          clientName:'Kirkbi A/S', cvr:'73656421', startDate:'2025-09-01', endDate:'2026-01-31',
+          blocks:[{id:'A1', name:'A1'},{id:'A2', name:'A2'}],
+          pricing:{ mode:'Dagsleje', dayRate: 185, fixedModel:'Per m²', fixedRate: 95, perAptRate: 2500, hoses: {
+            'Flex ø102': 0, 'Flex ø127': 0, 'Flex ø152': 0, 'Varmtvand ø32': 0, 'Varmtvand ø50': 0, 'Pose ø200': 0, 'Pose ø250': 0, 'Pose ø315': 0
+          }, other: [] }
+        },
+        { id:'SAG-2025-002', customerId:'NS-HB', title:'Nordstern – Havnebyg', address:'Havnevej 4, 8000 Aarhus', type:'Udtørring', archived:false,
+          pmName:'Mads Krogh', pmPhone:'+45 22 33 44 55', pmEmail:'mk@nordstern.dk',
+          clientName:'Nordstern A/S', cvr:'10101010', startDate:'2025-08-15', endDate:'2025-12-15',
+          blocks:[{id:'B1', name:'B1'}],
+          pricing:{ mode:'Dagsleje', dayRate: 210, fixedModel:'Per lejlighed', fixedRate: 0, perAptRate: 3200, hoses: {
+            'Flex ø102': 0, 'Flex ø127': 0, 'Flex ø152': 0, 'Varmtvand ø32': 0, 'Varmtvand ø50': 0, 'Pose ø200': 0, 'Pose ø250': 0, 'Pose ø315': 0
+          }, other: [] }
+        },
+      ],
+      machines:[
+        { id:'AF-1023', serial:'AF-1023', type:'Affugter', caseId:'SAG-2025-001', block:'A1', status:'aktiv', opsat:'2025-09-05', nedtaget:'', periods: [{start:'2025-09-05', end:''}] },
+        { id:'AF-1024', serial:'AF-1024', type:'Affugter', caseId:'SAG-2025-001', block:'A1', status:'aktiv', opsat:'2025-09-06', nedtaget:'', periods: [{start:'2025-09-06', end:''}] },
+        { id:'BL-2201', serial:'BL-2201', type:'Blæser',   caseId:'SAG-2025-002', block:'B1', status:'aktiv', opsat:'2025-09-02', nedtaget:'', periods: [{start:'2025-09-02', end:''}] },
+        { id:'KA-3300', serial:'KA-3300', type:'Kalorifer', caseId:'SAG-2025-001', block:'A2', status:'afmeldt', opsat:'2025-08-20', nedtaget:'2025-09-10', periods: [{start:'2025-08-20', end:'2025-09-10'}] },
+      ],
+      worklogs:[]
+    });
+
+    const DBKEY='skaDan_v75_allinone';
+    const loadDb = ()=>{ try{ 
+      const d = JSON.parse(localStorage.getItem(DBKEY)) || seedDb(); 
+      d.machines = d.machines.map(m=>{
+        if(!m.periods || !Array.isArray(m.periods) || m.periods.length===0){
+          const p = m.opsat? [{start:m.opsat, end:m.nedtaget||''}] : [];
+          return {...m, periods:p};
+        }
+        return m;
+      });
+      return d;
+    }catch{ return seedDb(); } };
+    const saveDb = (db)=> localStorage.setItem(DBKEY, JSON.stringify(db));
+
+    const Badge = ({children, tone='ok'})=>{
+      const tones = { ok:'bg-green-100 text-green-700', warn:'bg-yellow-100 text-yellow-700', danger:'bg-red-100 text-red-700', info:'bg-sky-100 text-sky-700'};
+      return <span className={`inline-flex items-center rounded-full px-2.5 py-1 text-xs font-medium ${tones[tone]||tones.info}`}>{children}</span>
+    }
+    const Card = ({children, className=''})=> <div className={`bg-white rounded-2xl shadow-card border border-slate-200 ${className}`}>{children}</div>;
+
+    function App(){
+      const [db,setDb] = useState(loadDb());
+      const [tab,setTab] = useState('sager');
+      const [toast,setToast] = useState('');
+      const [ctx,setCtx] = useState({caseId: db.cases[0]?.id||'', block: db.cases[0]?.blocks[0]?.id||''});
+      useEffect(()=>{ saveDb(db); },[db]);
+      useEffect(()=>{ if(!toast) return; const t=setTimeout(()=>setToast(''),1800); return ()=>clearTimeout(t); },[toast]);
+      const c = db.cases.find(x=>x.id===ctx.caseId);
+      return (
+        <div className="max-w-7xl mx-auto p-4">
+          <header className="flex items-center gap-3 mb-4">
+            <div className="w-10 h-10 rounded-xl bg-brand/10 flex items-center justify-center font-bold text-brand">SK</div>
+            <div className="flex-1">
+              <h1 className="text-xl md:text-2xl font-semibold">Sagsstyring (all-in-one)</h1>
+              <p className="text-sm text-slate-500">Sager • Registrering • Aktive • Priser • Arbejdstid • Bogholderi</p>
+            </div>
+            <Badge tone="info">{c? c.id: '—'}</Badge>
+          </header>
+
+          <div className="flex flex-wrap gap-2 mb-4">
+            <button onClick={()=>setTab('sager')} className={`tab ${tab==='sager'?'active':''}`}>Sagsoversigt</button>
+            <button onClick={()=>setTab('hurtig')} className={`tab ${tab==='hurtig'?'active':''}`}>Hurtig registrering</button>
+            <button onClick={()=>setTab('aktive')} className={`tab ${tab==='aktive'?'active':''}`}>Aktive maskiner</button>
+            <button onClick={()=>setTab('priser')} className={`tab ${tab==='priser'?'active':''}`}>Priser</button>
+            <button onClick={()=>setTab('arbejdstid')} className={`tab ${tab==='arbejdstid'?'active':''}`}>Arbejdstid</button>
+            <button onClick={()=>setTab('bogholderi')} className={`tab ${tab==='bogholderi'?'active':''}`}>Bogholderi</button>
+          </div>
+
+          {tab==='sager' && <CasesPane db={db} setDb={setDb} ctx={ctx} setCtx={setCtx} setTab={setTab} setToast={setToast}/>}
+          {tab==='hurtig' && <QuickPane db={db} setDb={setDb} ctx={ctx} setCtx={setCtx} setToast={setToast}/>}
+          {tab==='aktive' && <ActivePane db={db} setDb={setDb} ctx={ctx} setCtx={setCtx} setToast={setToast}/>}
+          {tab==='priser' && <PricesPane db={db} setDb={setDb} ctx={ctx} setCtx={setCtx} setToast={setToast}/>}
+          {tab==='arbejdstid' && <WorkPane db={db} setDb={setDb} ctx={ctx} setCtx={setCtx} setToast={setToast}/>}
+          {tab==='bogholderi' && <AccountingPane db={db} setDb={setDb} ctx={ctx} setCtx={setCtx}/>}
+
+          {toast && <div className="toast">{toast}</div>}
+        </div>
+      );
+    }
+
+    // ----------- Sagsoversigt -----------
+    function CasesPane({db,setDb,ctx,setCtx,setTab,setToast}){
+      const [q,setQ] = useState('');
+      const empty = { id:'', customerId:'', title:'', address:'', type:'Begge', pmName:'', pmPhone:'', pmEmail:'', clientName:'', cvr:'', startDate:'', endDate:'', blocks:'A1' };
+      const [form,setForm] = useState(empty);
+      const [editId,setEditId] = useState(null);
+      const [editForm,setEditForm] = useState(null);
+
+      const cases = db.cases.filter(c=> (c.id+c.title+c.address+(c.customerId||'')).toLowerCase().includes(q.toLowerCase()));
+      const active = cases.filter(c=> !c.archived); const archived = cases.filter(c=> c.archived);
+
+      const openCase = (c)=>{ const firstBlock = c.blocks[0]?.id || ''; setCtx({caseId:c.id, block:firstBlock}); setTab('hurtig'); setToast('Sagen er valgt'); };
+      const archive = (id,flag)=> setDb(d=> ({...d, cases: d.cases.map(c=> c.id===id? {...c, archived:flag}:c)}));
+
+      const addCase = ()=>{
+        if(!form.id.trim()){ alert('Angiv venligst "Vores sagsnr."'); return; }
+        if(db.cases.some(c=>c.id===form.id.trim())){ alert('Sagsnr. findes allerede.'); return; }
+        const blocks = form.blocks.split(',').map(s=>s.trim()).filter(Boolean).map(s=> ({id:s, name:s}));
+        const created = { ...form, id:form.id.trim(), archived:false, blocks: blocks.length? blocks : [{id:'A1',name:'A1'}],
+          pricing:{ mode:'Dagsleje', dayRate:0, fixedModel:'Per m²', fixedRate:0, perAptRate:0, hoses:{'Flex ø102':0,'Flex ø127':0,'Flex ø152':0,'Varmtvand ø32':0,'Varmtvand ø50':0,'Pose ø200':0,'Pose ø250':0,'Pose ø315':0}, other:[] } };
+        setDb(d=> ({...d, cases:[...d.cases, created]})); setForm(empty); setToast('Sag oprettet');
+      };
+
+      const startEdit = (c)=>{ setEditId(c.id); setEditForm({
+        id:c.id, customerId:c.customerId||'', title:c.title||'', address:c.address||'', type:c.type||'Begge',
+        pmName:c.pmName||'', pmPhone:c.pmPhone||'', pmEmail:c.pmEmail||'', clientName:c.clientName||'', cvr:c.cvr||'',
+        startDate:c.startDate||'', endDate:c.endDate||''
+      }); };
+      const saveEdit = ()=>{
+        setDb(d=> ({...d, cases: d.cases.map(c=> c.id===editId? {...c, ...editForm }: c)}));
+        setEditId(null); setEditForm(null); setToast('Sag opdateret');
+      };
+
+      return (
+        <div className="grid gap-4">
+          <Card className="p-4"><div className="flex items-center justify-between gap-3"><h2 className="text-lg font-semibold">Sagsoversigt</h2><input className="tap rounded-xl border px-3 max-w-md" placeholder="Søg på ID, kundens ID, titel eller adresse" value={q} onChange={e=>setQ(e.target.value)} /></div></Card>
+
+          {/* Opret ny sag */}
+          <Card className="p-4"><details><summary className="cursor-pointer font-medium">+ Opret ny sag</summary><div className="mt-3 grid gap-3">
+            <div className="grid md:grid-cols-4 gap-2">
+              <div><label className="hint">Vores sagsnr. (krævet)</label><input className="rounded-xl border px-3 tap w-full" value={form.id} onChange={e=>setForm({...form, id:e.target.value})}/></div>
+              <div><label className="hint">Kundens sagsnr.</label><input className="rounded-xl border px-3 tap w-full" value={form.customerId} onChange={e=>setForm({...form, customerId:e.target.value})}/></div>
+              <div><label className="hint">Sagstitel</label><input className="rounded-xl border px-3 tap w-full" value={form.title} onChange={e=>setForm({...form, title:e.target.value})}/></div>
+              <div><label className="hint">Sagstype</label><select className="rounded-xl border px-3 tap w-full" value={form.type} onChange={e=>setForm({...form, type:e.target.value})}><option>Udtørring</option><option>Varme</option><option>Begge</option></select></div>
+            </div>
+            <div><label className="hint">Sagens adresse</label><input className="rounded-xl border px-3 tap w-full" value={form.address} onChange={e=>setForm({...form, address:e.target.value})}/></div>
+            <div className="grid md:grid-cols-3 gap-2">
+              <div><label className="hint">Projektleder</label><input className="rounded-xl border px-3 tap w-full" value={form.pmName} onChange={e=>setForm({...form, pmName:e.target.value})}/></div>
+              <div><label className="hint">Telefon</label><input className="rounded-xl border px-3 tap w-full" value={form.pmPhone} onChange={e=>setForm({...form, pmPhone:e.target.value})}/></div>
+              <div><label className="hint">Email</label><input type="email" className="rounded-xl border px-3 tap w-full" value={form.pmEmail} onChange={e=>setForm({...form, pmEmail:e.target.value})}/></div>
+            </div>
+            <div className="grid md:grid-cols-2 gap-2">
+              <div><label className="hint">Bygherre</label><input className="rounded-xl border px-3 tap w-full" value={form.clientName} onChange={e=>setForm({...form, clientName:e.target.value})}/></div>
+              <div><label className="hint">CVR</label><input className="rounded-xl border px-3 tap w-full" value={form.cvr} onChange={e=>setForm({...form, cvr:e.target.value})}/></div>
+            </div>
+            <div className="grid md:grid-cols-3 gap-2">
+              <div><label className="hint">Start</label><input type="date" className="rounded-xl border px-3 tap w-full" value={form.startDate} onChange={e=>setForm({...form, startDate:e.target.value})}/></div>
+              <div><label className="hint">Slut</label><input type="date" className="rounded-xl border px-3 tap w-full" value={form.endDate} onChange={e=>setForm({...form, endDate:e.target.value})}/></div>
+              <div><label className="hint">Blokke (komma)</label><input className="rounded-xl border px-3 tap w-full" value={form.blocks} onChange={e=>setForm({...form, blocks:e.target.value})}/></div>
+            </div>
+            <div className="flex justify-end gap-2"><button className="tap rounded-xl border px-4" onClick={()=>setForm(empty)}>Ryd</button><button className="tap rounded-xl bg-ink text-white px-4 btn-save" data-save onClick={addCase}>Opret sag</button></div>
+          </div></details></Card>
+
+          {/* Aktive sager */}
+          <Card className="p-0">
+            <div className="p-4 font-medium">Aktive sager ({active.length})</div>
+            <div className="overflow-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-slate-500"><th className="py-2 px-4">Vores sagsnr.</th><th className="py-2 px-4">Kundens</th><th className="py-2 px-4">Titel</th><th className="py-2 px-4">Adresse</th><th className="py-2 px-4">PM</th><th className="py-2 px-4">Periode</th><th className="py-2 px-4">Etaper</th><th className="py-2 px-4">Handling</th></tr></thead>
+                <tbody className="divide-y">
+                  {active.map(c=> (
+                    <React.Fragment key={c.id}>
+                      <tr>
+                        <td className="py-2 px-4 font-medium">{c.id}</td>
+                        <td className="py-2 px-4">{c.customerId||'—'}</td>
+                        <td className="py-2 px-4">{c.title}</td>
+                        <td className="py-2 px-4 text-slate-600">{c.address}</td>
+                        <td className="py-2 px-4">{c.pmName||'—'}</td>
+                        <td className="py-2 px-4">{(c.startDate||'—')} → {(c.endDate||'—')}</td>
+                        <td className="py-2 px-4">{c.blocks.length}</td>
+                        <td className="py-2 px-4 flex gap-2">
+                          <button className="text-xs rounded-lg border px-2 py-1" onClick={()=>openCase(c)}>Åbn</button>
+                          <button className="text-xs rounded-lg border px-2 py-1" onClick={()=>{ startEdit(c); }}>Redigér</button>
+                          <button className="text-xs rounded-lg border px-2 py-1" onClick={()=>archive(c.id,true)}>Arkivér</button>
+                        </td>
+                      </tr>
+                      {editId===c.id && (
+                        <tr>
+                          <td colSpan="8" className="bg-soft p-3">
+                            <div className="grid md:grid-cols-4 gap-2">
+                              <div><label className="hint">Kundens sagsnr.</label><input className="rounded-xl border px-3 tap w-full" value={editForm.customerId} onChange={e=>setEditForm({...editForm, customerId:e.target.value})}/></div>
+                              <div><label className="hint">Titel</label><input className="rounded-xl border px-3 tap w-full" value={editForm.title} onChange={e=>setEditForm({...editForm, title:e.target.value})}/></div>
+                              <div><label className="hint">Adresse</label><input className="rounded-xl border px-3 tap w-full" value={editForm.address} onChange={e=>setEditForm({...editForm, address:e.target.value})}/></div>
+                              <div><label className="hint">Type</label><select className="rounded-xl border px-3 tap w-full" value={editForm.type} onChange={e=>setEditForm({...editForm, type:e.target.value})}><option>Udtørring</option><option>Varme</option><option>Begge</option></select></div>
+                            </div>
+                            <div className="grid md:grid-cols-3 gap-2 mt-2">
+                              <div><label className="hint">PM navn</label><input className="rounded-xl border px-3 tap w-full" value={editForm.pmName} onChange={e=>setEditForm({...editForm, pmName:e.target.value})}/></div>
+                              <div><label className="hint">PM telefon</label><input className="rounded-xl border px-3 tap w-full" value={editForm.pmPhone} onChange={e=>setEditForm({...editForm, pmPhone:e.target.value})}/></div>
+                              <div><label className="hint">PM email</label><input type="email" className="rounded-xl border px-3 tap w-full" value={editForm.pmEmail} onChange={e=>setEditForm({...editForm, pmEmail:e.target.value})}/></div>
+                            </div>
+                            <div className="grid md:grid-cols-3 gap-2 mt-2">
+                              <div><label className="hint">Bygherre</label><input className="rounded-xl border px-3 tap w-full" value={editForm.clientName} onChange={e=>setEditForm({...editForm, clientName:e.target.value})}/></div>
+                              <div><label className="hint">CVR</label><input className="rounded-xl border px-3 tap w-full" value={editForm.cvr} onChange={e=>setEditForm({...editForm, cvr:e.target.value})}/></div>
+                              <div className="grid grid-cols-2 gap-2">
+                                <div><label className="hint">Start</label><input type="date" className="rounded-xl border px-3 tap w-full" value={editForm.startDate} onChange={e=>setEditForm({...editForm, startDate:e.target.value})}/></div>
+                                <div><label className="hint">Slut</label><input type="date" className="rounded-xl border px-3 tap w-full" value={editForm.endDate} onChange={e=>setEditForm({...editForm, endDate:e.target.value})}/></div>
+                              </div>
+                            </div>
+                            <div className="mt-2 flex justify-end gap-2">
+                              <button className="text-xs rounded-lg border px-3 py-2" onClick={()=>{ setEditId(null); setEditForm(null); }}>Annullér</button>
+                              <button className="text-xs rounded-lg px-3 py-2 btn-save" data-save onClick={saveEdit}>Gem ændringer</button>
+                            </div>
+                          </td>
+                        </tr>
+                      )}
+                    </React.Fragment>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+
+          {/* Arkiverede sager */}
+          <Card className="p-0">
+            <div className="p-4 font-medium">Arkiverede sager ({archived.length})</div>
+            <div className="overflow-auto">
+              <table className="w-full text-sm">
+                <thead><tr className="text-left text-slate-500"><th className="py-2 px-4">Vores sagsnr.</th><th className="py-2 px-4">Titel</th><th className="py-2 px-4">Handling</th></tr></thead>
+                <tbody className="divide-y">
+                  {archived.map(c=> (
+                    <tr key={c.id}>
+                      <td className="py-2 px-4 font-medium">{c.id}</td>
+                      <td className="py-2 px-4">{c.title}</td>
+                      <td className="py-2 px-4"><button className="text-xs rounded-lg border px-2 py-1" onClick={()=>archive(c.id,false)}>Gendan</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    // ----------- Case + blokvælger -----------
+    function CaseBlockPicker({db,ctx,setCtx}){
+      const c = db.cases.find(x=>x.id===ctx.caseId);
+      const [newBlock,setNewBlock] = useState('');
+      const addBlock = ()=>{
+        const id = newBlock.trim(); if(!id) return;
+        if(c.blocks.some(b=>b.id===id)){ alert('Blok findes allerede'); return; }
+        const updated = db.cases.map(cs=> cs.id===c.id ? {...cs, blocks:[...cs.blocks, {id, name:id}]} : cs);
+        localStorage.setItem(DBKEY, JSON.stringify({...db, cases: updated}));
+        setCtx({...ctx, block:id}); setNewBlock('');
+      };
+      const b = c?.blocks.find(x=>x.id===ctx.block);
+      return (
+        <Card className="p-4">
+          <div className="grid md:grid-cols-3 gap-3 items-center">
+            <div>
+              <div className="text-xs text-slate-500">Sag/blok</div>
+              <div className="font-semibold">{c? `${c.id} – ${c.title}`:'(vælg sag)'} {b? `• ${b.name}`:''}</div>
+            </div>
+            {c && <div className="flex gap-2">
+              <select className="rounded-xl border px-3 tap flex-1" value={ctx.block} onChange={e=>setCtx({...ctx, block:e.target.value})}>
+                {c.blocks.map(b=> <option key={b.id} value={b.id}>{b.name}</option>)}
+              </select>
+            </div>}
+            <div className="flex gap-2 justify-end">
+              <input className="rounded-xl border px-3 tap" placeholder="Ny blok (fx A3)" value={newBlock} onChange={e=>setNewBlock(e.target.value)} />
+              <button className="rounded-xl border px-3 tap" onClick={addBlock}>Tilføj blok</button>
+              <select className="rounded-xl border px-3 tap" value={ctx.caseId} onChange={e=>{
+                const caseId=e.target.value; const cc = db.cases.find(x=>x.id===caseId); const firstBlock=cc?.blocks[0]?.id||''; setCtx({caseId, block:firstBlock});
+              }}>
+                {db.cases.filter(c=>!c.archived).map(c=> <option key={c.id} value={c.id}>{c.id}</option>)}
+              </select>
+            </div>
+          </div>
+        </Card>
+      );
+    }
+
+    const guessType = (key)=> key.startsWith('AF')? 'Affugter' : key.startsWith('BL')? 'Blæser' : key.startsWith('KA')? 'Kalorifer' : 'Andet';
+
+    // ----------- Hurtig registrering -----------
+    function QuickPane({db,setDb,ctx,setCtx,setToast}){
+      const [mode,setMode] = useState('setup');
+      const [serial,setSerial] = useState('');
+      const [mType,setMType] = useState('Affugter');
+      const [date,setDate] = useState(()=> todayStr());
+      const [note,setNote] = useState('');
+      const [autoSave,setAutoSave] = useState(true);
+      const scanning = useRef(false);
+      const handling = useRef(false);
+      const lastRead = useRef({id:'', t:0});
+
+      const doHandle = (key)=>{
+        if(handling.current) return;
+        handling.current = true;
+        try{
+          const k = (key||'').trim(); if(!k){ setToast('Tomt ID'); return; }
+          const idx = db.machines.findIndex(x=> x.id===k || x.serial===k);
+          if(mode==='setup'){
+            if(idx>=0){
+              const m = db.machines[idx];
+              const newPeriods = [...(m.periods||[])];
+              if(newPeriods.length && !newPeriods[newPeriods.length-1].end){ newPeriods[newPeriods.length-1].end = date; }
+              newPeriods.push({start:date, end:''});
+              const mm = {...m, caseId:ctx.caseId, block:ctx.block, status:'aktiv', type:m.type||mType, opsat:date, nedtaget:'', periods:newPeriods};
+              setDb(d=> ({...d, machines: d.machines.map((x,i)=> i===idx? mm:x)}));
+            }else{
+              const mm = { id:k, serial:k, type: mType||guessType(k), caseId:ctx.caseId, block:ctx.block, status:'aktiv', opsat:date, nedtaget:'', periods:[{start:date, end:''}] };
+              setDb(d=> ({...d, machines:[...d.machines, mm]}));
+            }
+            setToast('Opsætning gemt');
+          }else{
+            if(idx>=0){
+              const m = db.machines[idx];
+              const newPeriods = [...(m.periods||[])];
+              if(newPeriods.length && !newPeriods[newPeriods.length-1].end){ newPeriods[newPeriods.length-1].end = date; } else { newPeriods.push({start:m.opsat||date, end:date}); }
+              const mm = {...m, status:'afmeldt', nedtaget:date, periods:newPeriods};
+              setDb(d=> ({...d, machines: d.machines.map((x,i)=> i===idx? mm:x)}));
+              setToast('Nedtagning gemt');
+            }else{
+              setToast('Ukendt – kan ikke nedtage');
+            }
+          }
+          setSerial(''); setNote('');
+        } finally {
+          setTimeout(()=>{ handling.current = false; }, 200);
+        }
+      };
+
+      const decodeFromMessage = (msg)=>{
+        let id='';
+        if(msg && msg.records && msg.records.length){
+          for(const rec of msg.records){
+            if(rec.recordType==='text'){
+              const t = decodeTextRecord(rec);
+              if(t){ id = t.trim(); break; }
+            }
+          }
+          if(!id){
+            for(const rec of msg.records){
+              if(rec.recordType==='url'){
+                const u = decodeUrlRecord(rec);
+                if(u){ id = u.trim(); break; }
+              }
+            }
+          }
+        }
+        return id;
+      };
+
+      const nfcScan = async ()=>{
+        if(!('NDEFReader' in window) || !window.isSecureContext){
+          alert('NFC kræver Chrome på Android og at siden kører over HTTPS (ikke file://).');
+          return;
+        }
+        if(scanning.current) return;
+        scanning.current = true;
+        try{
+          const reader = new NDEFReader();
+          const ac = new AbortController();
+          await reader.scan({ signal: ac.signal });
+          setToast('Hold enheden til mærket…');
+          reader.onreading = ev => {
+            const msgId = decodeFromMessage(ev.message);
+            const fallback = ev.serialNumber || '';
+            const chosen = (msgId || fallback || '').trim();
+            const now = Date.now();
+            if(chosen && lastRead.current.id === chosen && (now - lastRead.current.t) < 1200){
+              return; // debounce duplicates
+            }
+            lastRead.current = {id: chosen, t: now};
+            setSerial(chosen);
+            if(autoSave){ doHandle(chosen); }
+            try{ ac.abort(); }catch{}
+            scanning.current = false;
+          };
+        }catch(e){
+          scanning.current = false;
+          alert('NFC fejl: '+e.message);
+        }
+      };
+
+      const typeOptions = ['Affugter','Blæser','Drænhulsblæser','Generator','Tank','Fyr','Kalorifer','Kedelcentral','Varmepumpe','Diverse','Andet','Slange'];
+
+      return (
+        <div className="grid gap-4">
+          <CaseBlockPicker db={db} ctx={ctx} setCtx={setCtx} />
+          <Card className="p-5 space-y-3">
+            <div className="grid md:grid-cols-5 gap-2 items-center">
+              <div className="grid grid-cols-2 gap-2 md:col-span-2">
+                <button className={`tap rounded-xl border ${mode==='setup'? 'bg-emerald-600 text-white border-emerald-600':'border-slate-300'}`} onClick={()=>setMode('setup')}>Opsæt</button>
+                <button className={`tap rounded-xl border ${mode==='takedown'? 'bg-rose-600 text-white border-rose-600':'border-slate-300'}`} onClick={()=>setMode('takedown')}>Nedtag</button>
+              </div>
+              <label className="md:justify-self-end inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={autoSave} onChange={e=>setAutoSave(e.target.checked)} /> Auto-gem</label>
+              <button className="tap rounded-xl border px-3 md:justify-self-end" onClick={nfcScan} disabled={scanning.current}>Scan NFC</button>
+              <select className="rounded-xl border px-3 tap" value={mType} onChange={e=>setMType(e.target.value)}>
+                {typeOptions.map(t=> <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+
+            <div className="grid md:grid-cols-4 gap-2 items-start">
+              <input className="rounded-xl border px-3 tap" placeholder="Serienr. / NFC-tekst" value={serial} onChange={e=>setSerial(e.target.value)} onKeyDown={e=>{ if(e.key==='Enter') doHandle(serial); }} />
+              <input type="date" className="rounded-xl border px-3 tap" value={date} onChange={e=>setDate(e.target.value)} />
+              <input className="md:col-span-2 rounded-xl border px-3 tap" placeholder="Note (valgfri)" value={note} onChange={e=>setNote(e.target.value)} />
+              <div className="md:col-span-4 flex justify-end gap-2">
+                <button className="tap rounded-xl px-4 btn-save" data-save onClick={()=>doHandle(serial)}>{mode==='setup'? 'Gem opsætning' : 'Gem nedtagning'}</button>
+              </div>
+              <div className="md:col-span-4 text-xs text-slate-500">Manuel opsætning: vælg type, tast serienr. og tryk <b>Gem opsætning</b>. NFC læser tekst (første Text-record) — fallback URL/serienr.</div>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    // ----------- Aktive maskiner -----------
+    function ActivePane({db,setDb,ctx,setCtx,setToast}){
+      const active = db.machines.filter(m=> m.caseId===ctx.caseId && m.status==='aktiv');
+      const takedown = (id)=>{
+        const date = todayStr();
+        setDb(d=> ({...d, machines: d.machines.map(m=> {
+          if(m.id!==id) return m;
+          const periods = [...(m.periods||[])];
+          if(periods.length && !periods[periods.length-1].end){ periods[periods.length-1].end = date; }
+          return {...m, status:'afmeldt', nedtaget:date, periods};
+        })}));
+        setToast('Nedtagning gemt');
+      };
+      return (
+        <div className="grid gap-4">
+          <CaseBlockPicker db={db} ctx={ctx} setCtx={setCtx} />
+          <Card className="p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-lg font-semibold">Aktive maskiner</h2>
+              <span className="chip">{active.length} aktiv(e)</span>
+            </div>
+            {active.length===0? <p className="text-slate-600">Ingen aktive maskiner.</p> : (
+              <ul className="divide-y">{active.map(m=> (
+                <li key={m.id} className="py-2 flex items-center justify-between text-sm">
+                  <div>{m.type} • <b>{m.serial}</b> • {m.block} • opsat {m.opsat||''}</div>
+                  <button className="text-xs rounded-lg border px-2 py-1" onClick={()=>takedown(m.id)}>Nedtag</button>
+                </li>
+              ))}</ul>
+            )}
+          </Card>
+        </div>
+      );
+    }
+
+    // ----------- Priser -----------
+    function PricesPane({db,setDb,ctx,setCtx,setToast}){
+      const c = db.cases.find(x=>x.id===ctx.caseId);
+      if(!c){ return <Card className="p-6">Vælg en sag.</Card>; }
+      const defaultPricing = {mode:'Dagsleje', dayRate:0, fixedModel:'Per m²', fixedRate:0, perAptRate:0, hoses:{'Flex ø102':0,'Flex ø127':0,'Flex ø152':0,'Varmtvand ø32':0,'Varmtvand ø50':0,'Pose ø200':0,'Pose ø250':0,'Pose ø315':0}, other:[{name:'',price:0,qty:1},{name:'',price:0,qty:1},{name:'',price:0,qty:1}]};
+      const [local,setLocal] = useState(JSON.parse(JSON.stringify(c.pricing || defaultPricing)));
+      useEffect(()=>{ setLocal(JSON.parse(JSON.stringify(c.pricing || defaultPricing))); },[ctx.caseId]);
+      const save=()=> setDb(d=> ({...d, cases: d.cases.map(x=> x.id===c.id? {...x, pricing: local }: x)}));
+      const addOther=()=> setLocal({...local, other:[...local.other, {name:'', price:0, qty:1}]});
+      const rmOther=(i)=> setLocal({...local, other: local.other.filter((_,idx)=> idx!==i)});
+      const setHose=(k,v)=> setLocal({...local, hoses:{...local.hoses, [k]: Number(v)||0 }});
+      const hoseKeys = ['Flex ø102','Flex ø127','Flex ø152','Varmtvand ø32','Varmtvand ø50','Pose ø200','Pose ø250','Pose ø315'];
+      const otherTotal = local.other.reduce((s,o)=> s + (Number(o.price)||0)*(Number(o.qty)||0), 0);
+      return (
+        <div className="grid gap-4">
+          <CaseBlockPicker db={db} ctx={ctx} setCtx={setCtx} />
+          <Card className="p-5 space-y-4">
+            <h2 className="text-lg font-semibold">Prisopsætning</h2>
+            <div className="grid md:grid-cols-3 gap-3">
+              <div className="p-4 rounded-xl border">
+                <div className="font-medium mb-2">Afregning</div>
+                <select className="rounded-xl border px-3 tap w-full" value={local.mode} onChange={e=>setLocal({...local, mode:e.target.value})}>
+                  <option>Dagsleje</option>
+                  <option>Fastpris</option>
+                </select>
+                {local.mode==='Dagsleje' ? (
+                  <div className="mt-2"><label className="hint">Dagsats (kr/dag)</label><input type="number" className="rounded-xl border px-3 tap w-full" value={local.dayRate} onChange={e=>setLocal({...local, dayRate:Number(e.target.value)||0})}/></div>
+                ):(
+                  <div className="mt-2 space-y-2">
+                    <div><label className="hint">Model</label><select className="rounded-xl border px-3 tap w-full" value={local.fixedModel} onChange={e=>setLocal({...local, fixedModel:e.target.value})}><option>Per lejlighed</option><option>Per m²</option></select></div>
+                    {local.fixedModel==='Per m²' ? (
+                      <div><label className="hint">Sats (kr/m²)</label><input type="number" className="rounded-xl border px-3 tap w-full" value={local.fixedRate} onChange={e=>setLocal({...local, fixedRate:Number(e.target.value)||0})}/></div>
+                    ):(
+                      <div><label className="hint">Pris pr. lejlighed</label><input type="number" className="rounded-xl border px-3 tap w-full" value={local.perAptRate} onChange={e=>setLocal({...local, perAptRate:Number(e.target.value)||0})}/></div>
+                    )}
+                  </div>
+                )}
+              </div>
+              <div className="p-4 rounded-xl border">
+                <div className="font-medium mb-2">Slanger (engangspris pr. meter)</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {hoseKeys.map(k=> (
+                    <div key={k}><label className="hint">{k}</label><input type="number" className="rounded-xl border px-3 tap w-full" value={local.hoses[k]||0} onChange={e=>setHose(k,e.target.value)}/></div>
+                  ))}
+                </div>
+              </div>
+              <div className="p-4 rounded-xl border">
+                <div className="font-medium mb-2">Andet (engangsydelser)</div>
+                <div className="grid grid-cols-6 gap-2 items-center font-medium text-slate-600">
+                  <div className="col-span-3">Overskrift / Beskrivelse</div>
+                  <div className="col-span-1">Pris</div>
+                  <div className="col-span-1">Antal</div>
+                  <div className="col-span-1">Linje-total</div>
+                </div>
+                <div className="space-y-2 mt-1">
+                  {local.other.map((o,i)=> {
+                    const line = (Number(o.price)||0)*(Number(o.qty)||0);
+                    return (
+                    <div key={i} className="grid grid-cols-6 gap-2 items-center">
+                      <input className="col-span-3 rounded-xl border px-3 tap" placeholder="Fx 'Kørsel' eller 'Ekstra montage'" value={o.name} onChange={e=>{
+                        const copy=[...local.other]; copy[i]={...o,name:e.target.value}; setLocal({...local, other:copy});
+                      }}/>
+                      <input type="number" className="col-span-1 rounded-xl border px-3 tap" placeholder="Pris" value={o.price} onChange={e=>{
+                        const copy=[...local.other]; copy[i]={...o,price:Number(e.target.value)||0}; setLocal({...local, other:copy});
+                      }}/>
+                      <input type="number" className="col-span-1 rounded-xl border px-3 tap" placeholder="Antal" value={o.qty} onChange={e=>{
+                        const copy=[...local.other]; copy[i]={...o,qty:Number(e.target.value)||0}; setLocal({...local, other:copy});
+                      }}/>
+                      <div className="col-span-1 text-sm">{line.toFixed(2)} kr</div>
+                      <div className="col-span-6 flex justify-end"><button className="text-xs rounded-lg border px-2 py-1" onClick={()=>rmOther(i)}>Slet linje</button></div>
+                    </div>
+                  )})}
+                  <div className="flex justify-between items-center pt-2 border-t">
+                    <button className="text-xs rounded-lg border px-2 py-1" onClick={addOther}>+ Tom linje</button>
+                    <div className="text-sm font-medium">Subtotal “Andet”: {otherTotal.toFixed(2)} kr</div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <div className="flex justify-end"><button className="tap rounded-xl px-4 btn-save" data-save onClick={()=>{save(); setToast('Prisopsætning gemt');}}>Gem priser</button></div>
+          </Card>
+        </div>
+      );
+    }
+
+    // ----------- Arbejdstid -----------
+    function WorkPane({db,setDb,ctx,setCtx,setToast}){
+      const [row,setRow] = useState({ activity:'Måling', date: todayStr(), hours:1, note:'', billable:true, internal:'' });
+      const [ym, setYm] = useState(()=> todayStr().slice(0,7));
+      const [actFilter, setActFilter] = useState('Alle');
+      const listAll = db.worklogs.filter(w=> w.caseId===ctx.caseId);
+      const list = listAll.filter(w=> (fmtYm(w.date)===ym) && (actFilter==='Alle' || w.activity===actFilter));
+      const totals = {
+        all: listAll.filter(w=> fmtYm(w.date)===ym).reduce((s,w)=> s + Number(w.hours||0), 0),
+        billable: listAll.filter(w=> fmtYm(w.date)===ym && w.billable).reduce((s,w)=> s + Number(w.hours||0), 0),
+      };
+      const add = ()=>{
+        if(!ctx.caseId){ alert('Vælg en sag først.'); return; }
+        const hrs = Number(row.hours);
+        if(isNaN(hrs) || hrs<=0){ alert('Angiv gyldigt timetal (> 0).'); return; }
+        const item = { id:'WL-'+Math.random().toString(36).slice(2,8).toUpperCase(), caseId:ctx.caseId, block:ctx.block, activity:row.activity, date:row.date, hours:hrs, note:row.note, billable: !!row.billable, internal: row.internal };
+        setDb(d=> ({...d, worklogs:[...d.worklogs, item]}));
+        setRow({...row, hours:1, note:'', internal:''});
+        setToast('Arbejdstid gemt');
+      };
+      const del = (id)=> setDb(d=> ({...d, worklogs: d.worklogs.filter(w=>w.id!==id)}));
+      const exportCSV = ()=>{
+        const header = ['id','caseId','block','activity','date','hours','billable','note','internal'];
+        const rows = list.map(w=> [w.id,w.caseId,w.block||'',w.activity,w.date,w.hours,w.billable?1:0,(w.note||'').replace(/"/g,'""'),(w.internal||'').replace(/"/g,'""')]);
+        const csv = [header.join(','), ...rows.map(r=> r.map(v=> typeof v==='string' && v.includes(',')? `"${v}"` : v).join(','))].join('\n');
+        download(`arbejdstid_${ctx.caseId}_${ym}.csv`, csv);
+      };
+      const activities = ['Alle','Måling','Tilsyn','Boring af drænhuller','Opsætning','Nedtagning','Skimmelbehandling','Andet'];
+      return (
+        <div className="grid gap-4">
+          <CaseBlockPicker db={db} ctx={ctx} setCtx={setCtx} />
+          <Card className="p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h2 className="text-lg font-semibold">Arbejdstid</h2>
+              <div className="flex items-center gap-2">
+                <label className="hint">Måned</label><input type="month" className="rounded-xl border px-3 tap" value={ym} onChange={e=>setYm(e.target.value)}/>
+                <select className="rounded-xl border px-3 tap" value={actFilter} onChange={e=>setActFilter(e.target.value)}>{activities.map(a=><option key={a} value={a}>{a}</option>)}</select>
+                <button className="text-xs rounded-lg border px-2 py-1" onClick={exportCSV}>Eksport CSV</button>
+              </div>
+            </div>
+            <div className="grid md:grid-cols-7 gap-2 items-center">
+              <select className="rounded-xl border px-3 tap" value={row.activity} onChange={e=>setRow({...row, activity:e.target.value})}>
+                {activities.filter(a=>a!=='Alle').map(a=> <option key={a} value={a}>{a}</option>)}
+              </select>
+              <input type="date" className="rounded-xl border px-3 tap" value={row.date} onChange={e=>setRow({...row, date:e.target.value})}/>
+              <input type="number" min="0" step="0.25" className="rounded-xl border px-3 tap" value={row.hours} onChange={e=>setRow({...row, hours:e.target.value})} placeholder="Timer"/>
+              <label className="inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={row.billable} onChange={e=>setRow({...row, billable:e.target.checked})}/> Faktureres?</label>
+              <input className="rounded-xl border px-3 tap" placeholder="Note (vises eksternt)" value={row.note} onChange={e=>setRow({...row, note:e.target.value})}/>
+              <input className="rounded-xl border px-3 tap" placeholder="Internt notat (kun internt)" value={row.internal} onChange={e=>setRow({...row, internal:e.target.value})}/>
+              <div className="flex justify-end"><button className="tap rounded-xl px-4 btn-save" data-save onClick={add}>Gem</button></div>
+            </div>
+
+            <div className="mt-4">
+              <div className="font-medium mb-2">Registreringer ({list.length})</div>
+              {list.length===0? <p className="text-slate-600">Ingen endnu.</p> : (
+                <ul className="divide-y">
+                  {list.slice().reverse().map(x=> (
+                    <li key={x.id} className="py-2 flex items-center justify-between text-sm">
+                      <div><b>{x.activity}</b> • {x.hours} t • {x.date} • {x.block||'(ingen blok)'} {x.billable? '• Faktureres':''} {x.note? `– ${x.note}`:''}</div>
+                      <button className="text-xs rounded-lg border px-2 py-1" onClick={()=>del(x.id)}>Slet</button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <div className="mt-2 text-sm">Total ({ym}): <b>{totals.all.toFixed(2)}</b> t • Fakturerbare: <b>{totals.billable.toFixed(2)}</b> t</div>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    // ----------- Bogholderi -----------
+    function AccountingPane({db,ctx,setCtx}){
+      const [ym, setYm] = useState(()=> new Date().toISOString().slice(0,7));
+      const ms = ym+'-01'; const lastDay = new Date(new Date(ms).getFullYear(), new Date(ms).getMonth()+1, 0).getDate(); const me = ym + '-' + String(lastDay).padStart(2,'0');
+      const rows = db.machines.filter(m=> m.caseId===ctx.caseId).map(m=>{
+        const periods = m.periods||[];
+        const totalDays = periods.reduce((s,p)=> s + daysInclusive(p.start, p.end||todayStr()), 0);
+        const monthDays = periods.reduce((s,p)=> {
+          const s1 = parseDate(p.start); const e1 = parseDate(p.end||todayStr());
+          const s2 = parseDate(ms); const e2 = parseDate(me);
+          const a = s1> s2 ? s1 : s2; const b = e1< e2 ? e1 : e2;
+          const diff = Math.floor((b - a)/(24*3600*1000)) + 1;
+          return s + (diff>0? diff:0);
+        }, 0);
+        return {...m, totalDays, monthDays, periods};
+      });
+      const sumByType = rows.reduce((acc,r)=> { acc[r.type]=(acc[r.type]||0)+r.monthDays; return acc; }, {});
+      return (
+        <div className="grid gap-4">
+          <CaseBlockPicker db={db} ctx={ctx} setCtx={setCtx} />
+          <Card className="p-5">
+            <div className="flex items-center justify-between gap-3 mb-3">
+              <h2 className="text-lg font-semibold">Bogholderi – lejedage & historik</h2>
+              <div className="flex items-center gap-2"><label className="hint">Måned</label><input type="month" className="rounded-xl border px-3 tap" value={ym} onChange={e=>setYm(e.target.value)}/></div>
+            </div>
+            <div className="grid md:grid-cols-3 gap-3">
+              <Card className="p-4 md:col-span-2">
+                <div className="font-medium mb-2">Historik pr. maskine</div>
+                <div className="overflow-auto">
+                  <table className="w-full text-sm">
+                    <thead><tr className="text-left text-slate-500"><th className="py-2 pr-3">Type</th><th className="py-2 pr-3">Serienr.</th><th className="py-2 pr-3">Status</th><th className="py-2 pr-3">Total lejedage</th><th className="py-2 pr-3">Denne måned</th><th className="py-2 pr-3">Perioder</th></tr></thead>
+                    <tbody className="divide-y">
+                      {rows.map(r=> (
+                        <tr key={r.id}>
+                          <td className="py-2 pr-3">{r.type}</td>
+                          <td className="py-2 pr-3 font-medium">{r.serial}</td>
+                          <td className="py-2 pr-3">{r.status}</td>
+                          <td className="py-2 pr-3">{r.totalDays}</td>
+                          <td className="py-2 pr-3">{r.monthDays}</td>
+                          <td className="py-2 pr-3">
+                            <details><summary className="cursor-pointer underline text-xs">Vis</summary><ul className="text-xs mt-1">{r.periods.map((p,i)=> <li key={i}>{p.start} → {p.end||'aktiv'} ({daysInclusive(p.start,p.end)} dage)</li>)}</ul></details>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </Card>
+              <Card className="p-4">
+                <div className="font-medium mb-2">Opsummering (denne måned)</div>
+                {Object.keys(sumByType).length===0? <p className="text-slate-600 text-sm">Ingen dage i denne måned.</p> : (<ul className="text-sm space-y-1">{Object.entries(sumByType).map(([t,d])=> <li key={t}><b>{t}</b>: {d} dage</li>)}</ul>)}
+                <p className="hint mt-3">Regel: Lejedage tælles inklusiv start- og slutdato. Åbne perioder tæller frem til i dag.</p>
+              </Card>
+            </div>
+          </Card>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+  </script>
+</body>
+</html>
